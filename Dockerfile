@@ -1,8 +1,8 @@
 # DEPLOY-03: pin the base image by multi-arch index digest instead of the
 # floating `python:3.12-slim` tag for reproducible builds (amd64 + arm64 for
-# the Raspberry Pi). Digest resolved 2026-06-30 → python 3.12.13-slim-trixie.
+# the Raspberry Pi). Digest resolved 2026-11-28.
 # Refresh with: docker buildx imagetools inspect python:3.12-slim
-FROM python:3.12-slim@sha256:423ed6ab25b1921a477529254bfeeabf5855151dc2c3141699a1bfc852199fbf AS builder
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
 WORKDIR /build
 # DEP-02: install from the fully-resolved lock (top-level + transitive, pinned
 # to the exact arm64/py3.12 versions) for reproducible builds. requirements.txt
@@ -11,7 +11,7 @@ WORKDIR /build
 COPY requirements.txt requirements.lock ./
 RUN pip install --user --no-cache-dir -r requirements.lock
 
-FROM python:3.12-slim@sha256:423ed6ab25b1921a477529254bfeeabf5855151dc2c3141699a1bfc852199fbf
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 # DEPLOY-07: tzdata is needed for ZoneInfo(settings.timezone) — used to render
 # user-facing timestamps (calendar, history, notifications) in TIMEZONE=
 # Europe/Moscow, see bot/ui/formatters.py. It does NOT affect structlog: the

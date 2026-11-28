@@ -48,7 +48,7 @@ async def test_token_is_sent_in_header(hook):
 @pytest.mark.asyncio
 async def test_202_means_a_sync_is_already_running(hook):
     http = AsyncMock()
-    http.post.return_value = _response(202, {"status": "already_running"})
+    http.post.return_value = _response(202)
     with patch.object(hook, "_get_client", new_callable=AsyncMock, return_value=http):
         result = await hook.trigger_sync()
 
@@ -89,7 +89,7 @@ async def test_timeout_never_raises(hook):
 
 
 @pytest.mark.asyncio
-async def test_non_json_success_body_is_still_ok(hook):
+async def test_non_json_success_body_is_rejected(hook):
     response = _response(200)
     response.json.side_effect = ValueError("not json")
     http = AsyncMock()
@@ -97,8 +97,21 @@ async def test_non_json_success_body_is_still_ok(hook):
     with patch.object(hook, "_get_client", new_callable=AsyncMock, return_value=http):
         result = await hook.trigger_sync()
 
-    assert result.status == "ok"
-    assert result.duration_s is None
+    assert result.status == "failed"
+    assert result.error
+
+
+@pytest.mark.parametrize(("code", "payload"), [
+    (200, {"status": "failed"}),
+    (302, {"status": "ok"}),
+])
+async def test_mismatched_http_and_hook_status_is_rejected(hook, code, payload):
+    http = AsyncMock()
+    http.post.return_value = _response(code, payload)
+    with patch.object(hook, "_get_client", new_callable=AsyncMock, return_value=http):
+        result = await hook.trigger_sync()
+
+    assert result.status == "failed"
 
 
 @pytest.mark.asyncio
@@ -115,3 +128,12 @@ async def test_malformed_base_url_never_raises():
 
     assert result.status == "failed"
     assert result.error
+
+
+async def test_connect_timeout_does_not_use_the_sync_execution_budget(hook):
+    try:
+        client = await hook._get_client()
+        assert client.timeout.connect == 5.0
+        assert client.timeout.read == 90.0
+    finally:
+        await hook.close()

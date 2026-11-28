@@ -740,13 +740,18 @@ class BaseAPIClient:
                 f"Не удалось подключиться к {self.service_name} ({self.base_url})"
             ) from e
 
+    _api_prefix: str = "/api/v1"
+
     async def check_connection(self) -> tuple[bool, Optional[str], Optional[float]]:
         """Check if service is available. Returns (available, version, response_time_ms)."""
         start_time = time.monotonic()
         try:
-            result = await self.get("/api/v1/system/status")
+            result = await self.get(f"{self._api_prefix}/system/status")
             elapsed = (time.monotonic() - start_time) * 1000
             version = result.get("version") if isinstance(result, dict) else None
+            if not isinstance(version, str) or not version.strip():
+                logger.warning("health_check_invalid_status", service=self.service_name)
+                return False, None, round(elapsed, 2)
             return True, version, round(elapsed, 2)
         except Exception as e:
             elapsed = (time.monotonic() - start_time) * 1000
@@ -768,20 +773,6 @@ class ArrBaseClient(BaseAPIClient):
 
     #: API version prefix, e.g. "/api/v3" or "/api/v1". Must be set by subclasses.
     _api_prefix: str = "/api/v3"
-
-    async def check_connection(self) -> tuple[bool, Optional[str], Optional[float]]:
-        """Check if service is available. Returns (available, version, response_time_ms)."""
-        start_time = time.monotonic()
-        try:
-            result = await self.get(f"{self._api_prefix}/system/status")
-            elapsed = (time.monotonic() - start_time) * 1000
-            version = result.get("version") if isinstance(result, dict) else None
-            return True, version, round(elapsed, 2)
-        except Exception as e:
-            elapsed = (time.monotonic() - start_time) * 1000
-            log_fn = logger.debug if is_background_call() else logger.warning
-            log_fn("health_check_failed", service=self.service_name, error=str(e))
-            return False, None, round(elapsed, 2)
 
     async def grab_release(self, guid: str, indexer_id: int) -> bool:
         """Grab a release *arr itself offered.

@@ -9,8 +9,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from bot.db import Database
 from bot.models import TorrentInfo, TorrentState
-from bot.services.notification_service import NotificationService
+from bot.services.notification_service import _PENDING_DELIVERIES_KEY, NotificationService
 
 
 def _torrent(hash="a" * 40, name="Movie.2024", progress=0.5, state=TorrentState.DOWNLOADING):
@@ -46,6 +47,110 @@ def _make_service(qbit=None, sender=None):
     sender = sender or AsyncMock()
     return NotificationService(qbit, sender), qbit, sender
 
+
+async def test_failed_completion_is_retried_only_for_the_undelivered_chat():
+    sender = AsyncMock(side_effect=[False, True, True])
+    service, qbit, _ = _make_service(sender=sender)
+    service.subscribe_user(10)
+    service.subscribe_user(20)
+    key = "a" * 40
+    qbit.get_maindata.side_effect = [
+        _maindata(rid=1, full_update=True, torrents={key: _raw()}),
+        _maindata(rid=2, torrents={key: {"progress": 1.0, "state": "uploading"}}),
+        _maindata(rid=3),
+        _maindata(rid=4),
+    ]
+
+    await service._initial_sync()
+    for _ in range(3):
+        await service._check_for_completions()
+
+    assert [attempt.args[0] for attempt in sender.await_args_list] == [10, 20, 10]
+
+
+async def test_cancellation_preserves_the_completion_for_all_pending_chats():
+    sender = AsyncMock(side_effect=[asyncio.CancelledError(), True, True])
+    service, qbit, _ = _make_service(sender=sender)
+    service.subscribe_user(10)
+    service.subscribe_user(20)
+    key = "a" * 40
+    qbit.get_maindata.side_effect = [
+        _maindata(rid=1, full_update=True, torrents={key: _raw()}),
+        _maindata(rid=2, torrents={key: {"progress": 1.0, "state": "uploading"}}),
+        _maindata(rid=3),
+    ]
+
+    await service._initial_sync()
+    with pytest.raises(asyncio.CancelledError):
+        await service._check_for_completions()
+    await service._check_for_completions()
+
+    assert [attempt.args[0] for attempt in sender.await_args_list] == [10, 10, 20]
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_pending_completion_survives_restart_without_resending_confirmed_chat(tmp_path, interrupted):
+    path = str(tmp_path / "bot.db")
+    db = Database(path)
+    await db.connect()
+    first_send = AsyncMock(side_effect=[asyncio.CancelledError()] if interrupted else [False, True])
+    first_qbit = AsyncMock()
+    key = "a" * 40
+    first_qbit.get_maindata.side_effect = [
+        _maindata(rid=1, full_update=True, torrents={key: _raw()}),
+        _maindata(rid=2, torrents={key: {"progress": 1.0, "state": "uploading"}}),
+    ]
+    try:
+        first = NotificationService(first_qbit, first_send, db=db)
+        for user in (10, 20):
+            first.subscribe_user(user)
+        await first._initial_sync()
+        if interrupted:
+            with pytest.raises(asyncio.CancelledError):
+                await first._check_for_completions()
+        else:
+            await first._check_for_completions()
+            assert [attempt.args[0] for attempt in first_send.await_args_list] == [10, 20]
+    finally:
+        await db.close()
+
+    db = Database(path)
+    await db.connect()
+    try:
+        sender = AsyncMock(return_value=True)
+        qbit = AsyncMock()
+        qbit.get_maindata.return_value = _maindata()
+        restarted = NotificationService(qbit, sender, db=db)
+        for user in (10, 20):
+            restarted.subscribe_user(user)
+        await restarted._check_for_completions()
+        assert [attempt.args[0] for attempt in sender.await_args_list] == ([10, 20] if interrupted else [10])
+    finally:
+        await db.close()
+
+
+async def test_corrupt_saved_queue_does_not_break_new_notifications():
+    db = Database(":memory:")
+    await db.connect()
+    try:
+        await db.kv_set(_PENDING_DELIVERIES_KEY, '{"broken":true}')
+        qbit = AsyncMock()
+        sender = AsyncMock(return_value=True)
+        service = NotificationService(qbit, sender, db=db)
+        service.subscribe_user(10)
+        key = "a" * 40
+        qbit.get_maindata.side_effect = [
+            _maindata(rid=1, full_update=True, torrents={key: _raw()}),
+            _maindata(rid=2, torrents={key: {"progress": 1.0, "state": "uploading"}}),
+        ]
+
+        await service._initial_sync()
+        await service._check_for_completions()
+        sender.assert_awaited_once()
+        assert await db.kv_get(_PENDING_DELIVERIES_KEY + "_invalid") == '{"broken":true}'
+        assert await db.kv_get(_PENDING_DELIVERIES_KEY) is None
+    finally:
+        await db.close()
 
 # --- start/stop lifecycle -----------------------------------------------
 

@@ -2,17 +2,23 @@
 
 import asyncio
 import html
+import json
+from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import structlog
+from pydantic import TypeAdapter, ValidationError
 
 from bot.clients.qbittorrent import DIRECT_TAG, STATE_MAP, QBittorrentClient
 from bot.config import get_settings
 from bot.logging_utils import describe_error, log_background_task_end
 from bot.models import TorrentInfo, TorrentState
 from bot.ui.formatters import Formatters
+
+if TYPE_CHECKING:
+    from bot.db import Database
 
 logger = structlog.get_logger()
 
@@ -31,6 +37,9 @@ MAX_SEPARATE_COMPLETIONS = 5
 #: Сколько имён называет сводка и какой длины каждое: сообщение остаётся коротким.
 _SUMMARY_NAMES = 3
 _SUMMARY_NAME_MAX = 80
+_DELIVERY_ATTEMPTS = 6
+_PENDING_DELIVERIES_KEY = "qbit_completion_deliveries"
+_DELIVERY_LIST = TypeAdapter(list[tuple[int, str, str, int]])
 
 
 def _utcnow() -> datetime:
@@ -68,6 +77,8 @@ class NotificationService:
         exclude_chats: Optional[Callable[[str], Awaitable[set[int]]]] = None,
         claim_direct_chats: Optional[Callable[[TorrentInfo], Awaitable[set[int]]]] = None,
         clock: Callable[[], datetime] = _utcnow,
+        *,
+        db: Optional["Database"] = None,
     ):
         """
         Initialize notification service.
@@ -92,6 +103,7 @@ class NotificationService:
         #: не должен дать хозяину второе сообщение.
         self._claim_direct_chats = claim_direct_chats
         self._clock = clock
+        self._db = db
         self.settings = get_settings()
 
         # Track known torrents and their completion state
@@ -131,6 +143,9 @@ class NotificationService:
         #: Завершения текущего опроса: (торрент, текст, получатели). `None` вне опроса,
         #: тогда `_notify_completion` шлёт сразу. Сводка считается по этому списку.
         self._cycle_batch: Optional[list[tuple[TorrentInfo, str, list[int]]]] = None
+        self._pending_deliveries: deque[tuple[int, str, str, int]] = deque()
+        self._pending_loaded = db is None
+        self._pending_dirty = False
 
     def subscribe_user(self, user_id: int) -> None:
         """Subscribe a user to download notifications."""
@@ -243,7 +258,7 @@ class NotificationService:
             == TorrentState.DOWNLOADING
             for raw in self._torrents_raw.values()
         )
-        return self.settings.notify_check_interval if active else self._idle_check_interval
+        return self.settings.notify_check_interval if active or self._pending_deliveries else self._idle_check_interval
 
     def _merge_maindata(self, maindata: dict) -> None:
         """Merge a sync/maindata response into the local torrent-table mirror.
@@ -343,6 +358,7 @@ class NotificationService:
 
     async def _check_for_completions(self) -> None:
         """Один опрос; завершения опроса уходят вместе, см. `_flush_cycle`."""
+        await self._load_pending()
         self._cycle_batch = []
         try:
             await self._poll_completions()
@@ -517,8 +533,10 @@ class NotificationService:
             # Внутри опроса: отправка после подсчёта, см. `_flush_cycle`.
             self._cycle_batch.append((torrent, message, recipients))
             return
+        await self._load_pending()
         for user_id in recipients:
-            await self._deliver(user_id, message, torrent.name)
+            self._queue_delivery(user_id, message, torrent.name)
+        await self._send_pending()
 
     async def _flush_cycle(self, batch: list[tuple[TorrentInfo, str, list[int]]]) -> None:
         """Разослать завершения опроса: не больше `MAX_SEPARATE_COMPLETIONS` на чат
@@ -534,13 +552,57 @@ class NotificationService:
         for user_id, items in per_user.items():
             if len(items) <= MAX_SEPARATE_COMPLETIONS:
                 for torrent, message in items:
-                    await self._deliver(user_id, message, torrent.name)
+                    self._queue_delivery(user_id, message, torrent.name)
                 continue
             names = [torrent.name for torrent, _message in items]
             logger.info("completion_summary", user_id=user_id, count=len(names))
-            await self._deliver(user_id, format_completion_summary(names), f"{len(names)} загрузок")
+            self._queue_delivery(user_id, format_completion_summary(names), f"{len(names)} загрузок")
+        await self._send_pending()
 
-    async def _deliver(self, user_id: int, message: str, label: str) -> None:
+    async def _load_pending(self) -> None:
+        if self._pending_loaded or self._db is None:
+            return
+        snapshot = await self._db.kv_get(_PENDING_DELIVERIES_KEY)
+        if snapshot is not None:
+            try:
+                self._pending_deliveries.extend(_DELIVERY_LIST.validate_json(snapshot))
+            except ValidationError:
+                await self._db.kv_set(_PENDING_DELIVERIES_KEY + "_invalid", snapshot)
+                await self._db.kv_delete([_PENDING_DELIVERIES_KEY])
+                logger.warning("notification_queue_snapshot_invalid")
+        self._pending_loaded = True
+
+    def _queue_delivery(
+        self, user_id: int, message: str, label: str, attempts_left: int = _DELIVERY_ATTEMPTS,
+    ) -> None:
+        self._pending_deliveries.append((user_id, message, label, attempts_left))
+        self._pending_dirty = True
+
+    async def _save_pending(self) -> None:
+        if self._db is None or not self._pending_dirty:
+            return
+        if self._pending_deliveries:
+            await self._db.kv_set(_PENDING_DELIVERIES_KEY, json.dumps(list(self._pending_deliveries)))
+        else:
+            await self._db.kv_delete([_PENDING_DELIVERIES_KEY])
+        self._pending_dirty = False
+
+    async def _send_pending(self) -> None:
+        # Record the entire batch before Telegram sees any of it.
+        await self._save_pending()
+        for _ in range(len(self._pending_deliveries)):
+            user_id, message, label, attempts_left = self._pending_deliveries[0]
+            delivered = user_id not in self._subscribed_users or await self._deliver(user_id, message, label)
+            self._pending_deliveries.popleft()
+            self._pending_dirty = True
+            if not delivered:
+                if attempts_left > 1:
+                    self._queue_delivery(user_id, message, label, attempts_left - 1)
+                else:
+                    logger.warning("notification_retries_exhausted", user_id=user_id, torrent_name=label)
+            await self._save_pending()
+
+    async def _deliver(self, user_id: int, message: str, label: str) -> bool:
         try:
             result = await self.send_notification(user_id, message)
         except Exception as e:
@@ -551,15 +613,16 @@ class NotificationService:
                 error=describe_error(e),
                 exc_info=True,
             )
-            return
+            return False
 
         # Legacy callables return None; treat that as success for
         # backward compatibility. A callable that explicitly returns
         # False means "did not deliver" and must not be logged as sent.
         if result is not False:
             logger.info("Sent completion notification", user_id=user_id, torrent_name=label)
-        else:
-            logger.warning("notification_not_delivered", user_id=user_id, torrent_name=label)
+            return True
+        logger.warning("notification_not_delivered", user_id=user_id, torrent_name=label)
+        return False
 
     def get_stats(self) -> dict:
         """Get notification service statistics."""

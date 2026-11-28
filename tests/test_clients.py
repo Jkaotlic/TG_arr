@@ -5,8 +5,20 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from bot.clients.base import BaseAPIClient, ServiceConnectionError
+from bot.clients.base import ArrBaseClient, BaseAPIClient, ServiceConnectionError
 from bot.clients.tmdb import TMDbClient
+
+
+@pytest.mark.parametrize("client_type", [BaseAPIClient, ArrBaseClient])
+async def test_status_endpoint_with_html_is_unavailable(client_type, monkeypatch):
+    api = client_type("http://arr.invalid", "test-key", "TestService")
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, text="<html>Maintenance</html>"))
+    async with httpx.AsyncClient(base_url=api.base_url, transport=transport) as http:
+        monkeypatch.setattr(api, "_get_client", AsyncMock(return_value=http))
+        available, version, _ = await api.check_connection()
+
+    assert not available
+    assert version is None
 
 
 @pytest.mark.asyncio

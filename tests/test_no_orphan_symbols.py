@@ -25,8 +25,8 @@
 Классы проверяются наивным сканом имён: в deps.json они ненадёжны — класс
 попадает туда ключом из-за собственного тела.
 
-Формат `*.deps.json` — внутренний для mypy, поэтому версия пиньована
-(`mypy>=1.18,<2`), а нераспознанный кэш роняет тест, а не пропускает его:
+Формат `*.deps.json` — внутренний для mypy. Просим JSON-кэш явно,
+а нераспознанный кэш роняет тест, а не пропускает его:
 молча переставший защищать тест хуже отсутствующего.
 """
 
@@ -203,11 +203,12 @@ def _fine_grained_triggers(cache_dir: Path) -> set[str]:
         [
             sys.executable, "-m", "mypy", "bot/",
             "--cache-fine-grained", f"--cache-dir={cache_dir}",
+            "--no-fixed-format-cache", "--no-sqlite-cache",
         ],
         cwd=PROJECT_ROOT, capture_output=True, text=True,
     )
     deps_files = list(cache_dir.rglob("*.deps.json"))
-    if not deps_files:
+    if result.returncode != 0 or not deps_files:
         pytest.fail(
             "mypy не отдал fine-grained кэш — проверка на недостижимый код "
             "перестала работать. Пропустить её молча нельзя.\n"

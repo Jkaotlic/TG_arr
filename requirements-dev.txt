@@ -5,21 +5,18 @@
 # pyproject.toml `[project.optional-dependencies].dev`. `pip install -e ".[dev]"`
 # and this file resolve to the same toolchain.
 
-pytest==9.1.1
-pytest-asyncio==1.4.0
+pytest==9.2.0
+pytest-asyncio==1.5.0
 pytest-cov==7.1.0
-ruff==0.16.2
-# mypy остаётся на 1.x намеренно: tests/test_no_orphan_symbols.py читает
-# внутренний формат mypy `*.deps.json`, а pyproject держит пин `mypy>=1.18,<2`
-# именно поэтому. Переход на 2.x — отдельная работа с проверкой этого теста,
-# а не строчка в апгрейде зависимостей (аудит 2026-08-13).
-mypy==1.18.2
+ruff==0.17.6
+# The orphan check reads the fine-grained mypy cache. Run it when upgrading mypy.
+mypy==2.4.1
 # DEP-07/DEAD-16: needed by the compose-config guard tests in
 # tests/test_r4_C1-deploy-docs.py (yaml.safe_load); without it those tests
 # silently skip instead of validating docker-compose.yml/.dev.yml.
 # Lowercase to match the exact-string comparison in the pyproject [dev] guard
 # test below (pip itself is case-insensitive, but that test isn't).
-pyyaml==6.0.3
+pyyaml==6.0.4
 # TEST-01: на Windows нет системной базы часовых поясов, и ZoneInfo("Europe/Moscow")
 # падает — 6 тестов test_formatters.py краснеют на чистой машине. Только dev
 # и только win32: образ ставит системный tzdata (Dockerfile), а прод-зависимости

@@ -410,7 +410,7 @@ make check-base-image   # docker buildx imagetools inspect python:3.12-slim
 | Компонент | Технология |
 |-----------|------------|
 | Язык | Python 3.12 |
-| Telegram | aiogram 3.30.0 |
+| Telegram | aiogram 3.34.0 |
 | HTTP | httpx + tenacity (retry) |
 | Конфигурация | pydantic-settings v2 |
 | БД | SQLite (aiosqlite) |
