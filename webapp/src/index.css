@@ -1,0 +1,168 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --mp-bg: #0f1217;
+  --mp-surface: #171c24;
+  --mp-surface-2: #1f2631;
+  --mp-border: rgba(255, 255, 255, 0.09);
+  --mp-text: #f3f5f8;
+  --mp-muted: #9aa4b2;
+  --mp-sky: #38bdf8;
+  --mp-sky-soft: rgba(56, 189, 248, 0.14);
+  --mp-amber: #f5b942;
+  --mp-amber-soft: rgba(245, 185, 66, 0.14);
+  --mp-ok: #34d399;
+  --mp-ok-soft: rgba(52, 211, 153, 0.14);
+  --mp-err: #f87171;
+  --mp-err-soft: rgba(248, 113, 113, 0.14);
+  --mp-header-bg: rgba(15, 18, 23, 0.84);
+  --mp-nav-bg: rgba(15, 18, 23, 0.92);
+  --mp-skeleton-tone: color-mix(in oklab, var(--mp-surface-2) 86%, var(--mp-text));
+  --mp-skeleton-hi: color-mix(in oklab, var(--mp-surface-2) 72%, var(--mp-text));
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --mp-bg: #f6f7f9;
+  --mp-surface: #ffffff;
+  --mp-surface-2: #eef1f5;
+  --mp-border: rgba(20, 25, 35, 0.1);
+  --mp-text: #141923;
+  --mp-muted: #5c6676;
+  --mp-sky: #0284c7;
+  --mp-sky-soft: rgba(2, 132, 199, 0.11);
+  --mp-amber: #b45309;
+  --mp-amber-soft: rgba(180, 83, 9, 0.12);
+  --mp-ok: #059669;
+  --mp-ok-soft: rgba(5, 150, 105, 0.12);
+  --mp-err: #dc2626;
+  --mp-err-soft: rgba(220, 38, 38, 0.11);
+  --mp-header-bg: rgba(246, 247, 249, 0.88);
+  --mp-nav-bg: rgba(255, 255, 255, 0.94);
+}
+
+html {
+  scrollbar-gutter: stable;
+  background-color: var(--mp-bg);
+  color: var(--mp-text);
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background-color: var(--mp-bg);
+  color: var(--mp-text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.mp-card {
+  background-color: var(--mp-surface);
+  border: 1px solid var(--mp-border);
+}
+
+.mp-subcard {
+  background-color: var(--mp-surface-2);
+  border: 1px solid var(--mp-border);
+}
+
+.mp-poster-shelf {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(132px, 38vw);
+  gap: 0.75rem;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  padding-bottom: 0.35rem;
+}
+
+@media (min-width: 768px) {
+  .mp-poster-shelf {
+    grid-auto-columns: minmax(156px, 168px);
+  }
+}
+
+.mp-poster-shelf > * {
+  scroll-snap-align: start;
+}
+
+.mp-poster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 0.75rem;
+}
+
+@media (min-width: 768px) {
+  .mp-poster-grid {
+    grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+    gap: 1rem;
+  }
+}
+
+/* Native <dialog> modal scroll containment (Modern Web Guidance) */
+dialog:modal {
+  overscroll-behavior: contain;
+  background-color: var(--mp-surface);
+  color: var(--mp-text);
+  border: 1px solid var(--mp-border);
+  padding: 0;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(6, 9, 14, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+/* Semantic skeleton shimmer */
+.skeleton[aria-busy="true"] .sk-fill {
+  background-color: var(--mp-skeleton-tone);
+  color: transparent;
+  border-color: transparent;
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes mp-shimmer {
+    from {
+      background-position: 180% 0;
+    }
+    to {
+      background-position: -80% 0;
+    }
+  }
+
+  .skeleton[aria-busy="true"] .sk-fill {
+    background-image: linear-gradient(
+      110deg,
+      transparent 20%,
+      var(--mp-skeleton-hi) 48%,
+      transparent 76%
+    );
+    background-size: 220% 100%;
+    animation: mp-shimmer 1.6s linear infinite;
+  }
+}
+
+@media (forced-colors: active) {
+  .skeleton[aria-busy="true"] .sk-fill {
+    forced-color-adjust: none;
+    background-color: GrayText;
+  }
+}
+
+/* Keyboard focus visibility */
+:is(button, a, input, select):focus-visible {
+  outline: 2px solid var(--mp-sky);
+  outline-offset: 2px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}

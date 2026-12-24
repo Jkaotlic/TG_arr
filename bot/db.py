@@ -207,12 +207,22 @@ class Database:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS notification_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                url TEXT,
+                created_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_searches_user ON searches(user_id);
             CREATE INDEX IF NOT EXISTS idx_searches_created ON searches(created_at);
             CREATE INDEX IF NOT EXISTS idx_search_results_search ON search_results(search_id);
             CREATE INDEX IF NOT EXISTS idx_actions_created ON actions(created_at);
             CREATE INDEX IF NOT EXISTS idx_actions_user_created ON actions(user_id, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at);
+            CREATE INDEX IF NOT EXISTS idx_notification_log_created ON notification_log(created_at DESC);
         """)
         await self.conn.commit()
 
@@ -264,6 +274,47 @@ class Database:
             await self._migrate_to_v7()
         if version < 8:
             await self._migrate_to_v8()
+        if version < 9:
+            await self._migrate_to_v9()
+
+    async def _migrate_to_v9(self) -> None:
+        """Create notification_log table for the Media Mini App feed."""
+        await self.conn.executescript("""
+            CREATE TABLE IF NOT EXISTS notification_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                url TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_notification_log_created ON notification_log(created_at DESC);
+        """)
+        await self._set_schema_version(9)
+
+    async def add_notification(self, kind: str, title: str, body: str = "", url: str = "") -> int:
+        """Persist one notification entry for the Media Mini App feed."""
+        now = datetime.now(timezone.utc).isoformat()
+        async with self._write_lock:
+            cursor = await self.conn.execute(
+                "INSERT INTO notification_log (kind, title, body, url, created_at) VALUES (?, ?, ?, ?, ?)",
+                (str(kind or "download")[:32], str(title)[:240], str(body)[:600], str(url or "")[:500], now),
+            )
+            await self.conn.commit()
+            return int(cursor.lastrowid or 0)
+
+    async def list_notifications(self, limit: int = 50, kind: str = "") -> list[dict[str, Any]]:
+        """List recent notifications newest-first, optionally filtered by kind."""
+        lim = max(1, min(200, int(limit)))
+        if kind:
+            sql = "SELECT id, kind, title, body, url, created_at FROM notification_log WHERE kind = ? ORDER BY id DESC LIMIT ?"
+            params: tuple[Any, ...] = (kind, lim)
+        else:
+            sql = "SELECT id, kind, title, body, url, created_at FROM notification_log ORDER BY id DESC LIMIT ?"
+            params = (lim,)
+        async with self.conn.execute(sql, params) as cursor:
+            rows = await cursor.fetchall()
+            return [dict(r) for r in rows]
 
     async def _migrate_to_v1(self) -> None:
         """

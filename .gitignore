@@ -93,6 +93,10 @@ logs/
 .DS_Store
 Thumbs.db
 
+# Mini App frontend deps
+webapp/node_modules/
+webapp/coverage/
+
 # Project specific
 data/bot.db
 

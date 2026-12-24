@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from bot.clients.prowlarr import ProwlarrClient
     from bot.clients.qbittorrent import QBittorrentClient
     from bot.clients.radarr import RadarrClient
+    from bot.clients.seerr import SeerrClient
     from bot.clients.slskd import SlskdClient
     from bot.clients.sonarr import SonarrClient
     from bot.clients.tmdb import TMDbClient
@@ -33,6 +34,7 @@ _tmdb_lock = asyncio.Lock()
 _deezer_lock = asyncio.Lock()
 _torrserver_lock = asyncio.Lock()
 _emby_sync_hook_lock = asyncio.Lock()
+_seerr_lock = asyncio.Lock()
 
 # Singleton instances
 _radarr: Optional["RadarrClient"] = None
@@ -47,6 +49,7 @@ _tmdb: Optional["TMDbClient"] = None
 _deezer: Optional["DeezerClient"] = None
 _torrserver: Optional["TorrServerClient"] = None
 _emby_sync_hook: Optional["EmbySyncHookClient"] = None
+_seerr: Optional["SeerrClient"] = None
 
 
 async def get_radarr() -> "RadarrClient":
@@ -263,10 +266,29 @@ async def get_torrserver_service() -> Optional["TorrServerService"]:
     )
 
 
+async def get_seerr() -> Optional["SeerrClient"]:
+    """Get or create the Seerr client singleton (if configured)."""
+    global _seerr
+    settings = get_settings()
+    if not getattr(settings, "seerr_enabled", False):
+        return None
+    async with _seerr_lock:
+        if _seerr is None:
+            from bot.clients.seerr import SeerrClient
+
+            _seerr = SeerrClient(
+                settings.seerr_url,
+                settings.seerr_api_key,
+                timeout=15.0,
+                tmdb_proxy_url=settings.tmdb_proxy_url,
+            )
+    return _seerr
+
+
 async def close_all() -> None:
     """Close all client connections. Call on shutdown."""
     global _radarr, _sonarr, _prowlarr, _lidarr, _slskd, _navidrome, _qbittorrent, _emby, _tmdb, _deezer
-    global _torrserver, _emby_sync_hook
+    global _torrserver, _emby_sync_hook, _seerr
 
     if _radarr:
         await _radarr.close()
@@ -304,3 +326,6 @@ async def close_all() -> None:
     if _emby_sync_hook:
         await _emby_sync_hook.close()
         _emby_sync_hook = None
+    if _seerr:
+        await _seerr.close()
+        _seerr = None

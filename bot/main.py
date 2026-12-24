@@ -2,7 +2,9 @@
 
 import asyncio
 import faulthandler
+import hmac
 import html
+import signal
 import logging
 import os
 import re
@@ -242,7 +244,8 @@ async def on_startup(
         id=bot_info.id,
     )
 
-    await publish_bot_commands(bot)
+    if not get_settings().webhook_listen_port:
+        await publish_bot_commands(bot)
 
     # Tell the admins the bot is up and which backends answered — the warm-up
     # already probed them, so this costs nothing extra.
@@ -361,7 +364,19 @@ async def notify_admins_on_start(bot, *, admin_ids: list, allowed_ids: list, war
             return False
         return True
 
-    outcomes = await asyncio.gather(*(_send(admin_id) for admin_id in admin_ids))
+    settings = get_settings()
+    if settings.notify_chat_id:
+        kwargs = {"parse_mode": "HTML"}
+        if settings.notify_thread_id > 0:
+            kwargs["message_thread_id"] = settings.notify_thread_id
+        try:
+            await bot.send_message(settings.notify_chat_id, text, **kwargs)
+            outcomes = [True]
+        except Exception as e:
+            logger.warning("startup_notify_failed", user_id=settings.notify_chat_id, error=describe_error(e))
+            outcomes = [False]
+    else:
+        outcomes = await asyncio.gather(*(_send(admin_id) for admin_id in admin_ids))
     # Log the success too: without it, "card never arrived" and "card was never
     # attempted" look identical in the logs.
     logger.info("startup_notify_sent", delivered=sum(outcomes), admins=len(admin_ids))
@@ -429,7 +444,7 @@ async def notify_admins(bot: Bot, admin_ids: Iterable[int], text: str, logger) -
     delivered = 0
     for admin_id in admin_ids:
         try:
-            await send_telegram(bot, admin_id, text)
+            await send_telegram(bot, admin_id, text, is_alert=True)
             delivered += 1
         except Exception as e:
             logger.warning("health_alert_send_failed", user_id=admin_id, error=describe_error(e))
@@ -505,6 +520,7 @@ async def _health_watch(bot: Bot, admin_ids: list, logger, db: Optional[Database
 _last_sent_at: dict[int, float] = {}
 #: One lock per chat (bounded by the handful of users this bot serves).
 _chat_send_locks: dict[int, asyncio.Lock] = {}
+_notify_db: Optional[Database] = None
 
 #: Minimum gap between two background messages to the same chat. Telegram's
 #: per-chat limit is about one message per second; a burst above it earns a
@@ -515,7 +531,13 @@ _SAME_CHAT_GAP_S = 1.0
 _SEND_RETRY_PAUSES_S = (2, 5)
 
 
-async def _send_with_retries(bot: Bot, chat_id: int, text: str, reply_markup):
+async def _send_with_retries(
+    bot: Bot,
+    chat_id: int,
+    text: str,
+    reply_markup,
+    message_thread_id: Optional[int] = None,
+):
     """LOGIC-08: ночные 502 Telegram не должны стоить уведомления.
 
     Циклы шлют последовательно, поэтому задержка ограничена: 7 с пауз на сообщение
@@ -523,11 +545,12 @@ async def _send_with_retries(bot: Bot, chat_id: int, text: str, reply_markup):
     сообщение: одна копия лучше потерянного уведомления.
     """
     attempt = 0
+    kwargs = {"parse_mode": ParseMode.HTML, "reply_markup": reply_markup}
+    if message_thread_id:
+        kwargs["message_thread_id"] = message_thread_id
     while True:
         try:
-            return await bot.send_message(
-                chat_id, text, parse_mode=ParseMode.HTML, reply_markup=reply_markup,
-            )
+            return await bot.send_message(chat_id, text, **kwargs)
         except (TelegramServerError, TelegramNetworkError) as e:
             if attempt >= len(_SEND_RETRY_PAUSES_S):
                 structlog.get_logger().warning(
@@ -542,7 +565,14 @@ async def _send_with_retries(bot: Bot, chat_id: int, text: str, reply_markup):
             attempt += 1
 
 
-async def send_telegram(bot: Bot, chat_id: int, text: str, reply_markup=None):
+async def send_telegram(
+    bot: Bot,
+    chat_id: int,
+    text: str,
+    reply_markup=None,
+    *,
+    is_alert: bool = False,
+):
     """Send one background notification (HTML) politely.
 
     Audit 2026-09-23 (NOTIF-11): keeps ≥1 s between messages to the same
@@ -551,35 +581,69 @@ async def send_telegram(bot: Bot, chat_id: int, text: str, reply_markup=None):
     error) propagates to the caller, which logs it per recipient. 5xx and
     network errors are retried first (`_send_with_retries`, LOGIC-08).
     """
+    settings = get_settings()
+    target_chat_id = settings.notify_chat_id if settings.notify_chat_id else chat_id
+    thread_id: Optional[int] = None
+    if settings.notify_chat_id:
+        tid = settings.alerts_thread_id if is_alert else settings.notify_thread_id
+        if tid > 0:
+            thread_id = tid
+
+    if _notify_db is not None and _notify_db.is_connected:
+        try:
+            import html as _html
+            import re as _re
+            plain = _html.unescape(_re.sub(r"<[^>]+>", "", text or "")).strip()
+            lines = [ln.strip() for ln in plain.splitlines() if ln.strip()]
+            n_title = lines[0][:200] if lines else "Уведомление"
+            n_body = "\n".join(lines[1:])[:500]
+            if is_alert:
+                n_kind = "alert"
+            elif "в библиотеке" in plain.lower():
+                n_kind = "library"
+            elif "🎵" in plain or "альбом" in plain.lower():
+                n_kind = "music"
+            else:
+                n_kind = "download"
+            await _notify_db.add_notification(n_kind, n_title, n_body, "")
+        except Exception:
+            pass
+
     # Review round 1: per-chat lock, so two background tasks (library watch,
     # health, qBit) can't both read "last send was long ago" and burst.
-    lock = _chat_send_locks.setdefault(chat_id, asyncio.Lock())
+    lock = _chat_send_locks.setdefault(target_chat_id, asyncio.Lock())
     async with lock:
-        last = _last_sent_at.get(chat_id)
+        last = _last_sent_at.get(target_chat_id)
         if last is not None:
             wait = _SAME_CHAT_GAP_S - (time.monotonic() - last)
             if wait > 0:
                 await asyncio.sleep(wait)
         try:
             try:
-                return await _send_with_retries(bot, chat_id, text, reply_markup)
+                return await _send_with_retries(
+                    bot, target_chat_id, text, reply_markup, message_thread_id=thread_id,
+                )
             except TelegramBadRequest as e:
                 if reply_markup is None:
                     raise
                 # Batch E fix 1: a rejected button (e.g. BUTTON_URL_INVALID)
                 # must not cost the message itself — send it bare.
                 structlog.get_logger().warning(
-                    "telegram_markup_rejected", user_id=chat_id, error=describe_error(e)
+                    "telegram_markup_rejected", user_id=target_chat_id, error=describe_error(e)
                 )
-                return await _send_with_retries(bot, chat_id, text, None)
+                return await _send_with_retries(
+                    bot, target_chat_id, text, None, message_thread_id=thread_id,
+                )
             except TelegramRetryAfter as e:
                 structlog.get_logger().warning(
-                    "telegram_retry_after", user_id=chat_id, retry_after=e.retry_after
+                    "telegram_retry_after", user_id=target_chat_id, retry_after=e.retry_after
                 )
                 await asyncio.sleep(e.retry_after)
-                return await _send_with_retries(bot, chat_id, text, reply_markup)
+                return await _send_with_retries(
+                    bot, target_chat_id, text, reply_markup, message_thread_id=thread_id,
+                )
         finally:
-            _last_sent_at[chat_id] = time.monotonic()
+            _last_sent_at[target_chat_id] = time.monotonic()
 
 
 #: Batch E fix 1: per chat, no living-message edit before this monotonic
@@ -601,6 +665,9 @@ async def edit_living_message(
       persisted, the same edit is tried on the next one.
     """
     log = structlog.get_logger()
+    notify_chat_id = get_settings().notify_chat_id
+    if chat_id > 0 and notify_chat_id:
+        chat_id = notify_chat_id
     # Batch E fix 1: inside a flood window, don't even ask (and don't log).
     if time.monotonic() < _edit_not_before.get(chat_id, 0.0):
         return "retry"
@@ -1197,8 +1264,81 @@ async def main() -> None:
             await db.close()
 
 
+async def _run_webhook_server(
+    bot: Bot,
+    dp: Dispatcher,
+    settings,
+    db: Database,
+    notification_service: Optional[NotificationService],
+    logger,
+) -> None:
+    """Serve forwarded Telegram updates via aiohttp instead of polling getUpdates."""
+    from aiohttp import web
+
+    pending_tasks: set[asyncio.Task] = set()
+    secret = settings.webhook_secret or ""
+
+    async def handle_health(_request: web.Request) -> web.Response:
+        return web.json_response({"ok": True, "mode": "webhook"})
+
+    async def handle_webhook(request: web.Request) -> web.Response:
+        if secret:
+            got = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+            if not hmac.compare_digest(got, secret):
+                return web.Response(status=401, text="unauthorized")
+        try:
+            payload = await request.json()
+        except Exception:
+            return web.Response(status=400, text="invalid json")
+        if not isinstance(payload, dict):
+            return web.Response(status=400, text="invalid payload")
+
+        async def _dispatch() -> None:
+            try:
+                await dp.feed_raw_update(bot, payload)
+            except Exception as e:
+                logger.warning("webhook_update_failed", error=describe_error(e))
+
+        task = asyncio.create_task(_dispatch())
+        pending_tasks.add(task)
+        task.add_done_callback(pending_tasks.discard)
+        return web.json_response({"ok": True})
+
+    app = web.Application(client_max_size=4 * 1024 * 1024)
+    app.router.add_get("/healthz", handle_health)
+    app.router.add_post("/tg/webhook", handle_webhook)
+    from bot.webapp_api import register_webapp_routes
+    register_webapp_routes(app, db, settings, logger)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, host="0.0.0.0", port=settings.webhook_listen_port)
+    await site.start()
+    await on_startup(bot, db, notification_service)
+
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except NotImplementedError:
+            pass
+
+    logger.info("Webhook server listening", port=settings.webhook_listen_port)
+    try:
+        await stop_event.wait()
+    finally:
+        for task in list(pending_tasks):
+            task.cancel()
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
+        await runner.cleanup()
+
+
 async def _serve(settings, db: Database, logger) -> None:
     """Всё после подключения к базе: бот, фоновые циклы, polling и уборка."""
+    global _notify_db
+    _notify_db = db
     # Заполняется ниже, когда задачи созданы; обработчик сработает только после этого.
     background_tasks: list[asyncio.Task] = []
     notification_service: Optional[NotificationService] = None
@@ -1296,14 +1436,17 @@ async def _serve(settings, db: Database, logger) -> None:
         ).start()
         logger.info("background_task_started", task="watchdog")
 
-        # Start polling
-        logger.info("Starting polling...")
-        await dp.start_polling(
-            bot,
-            # Накопившиеся за простой апдейты обрабатываются намеренно: запрос,
-            # отправленный во время 40-секундного деплоя, не должен пропасть.
-            allowed_updates=["message", "callback_query"],
-        )
+        if settings.webhook_listen_port > 0:
+            await _run_webhook_server(bot, dp, settings, db, notification_service, logger)
+        else:
+            # Start polling
+            logger.info("Starting polling...")
+            await dp.start_polling(
+                bot,
+                # Накопившиеся за простой апдейты обрабатываются намеренно: запрос,
+                # отправленный во время 40-секундного деплоя, не должен пропасть.
+                allowed_updates=["message", "callback_query"],
+            )
     finally:
         # BUG-R6-01: await the cancellation instead of firing and forgetting.
         # Обычно всё уже убрал on_shutdown (BUG-09). Здесь страховка на случай, когда

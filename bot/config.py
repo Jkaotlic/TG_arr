@@ -37,6 +37,35 @@ class Settings(BaseSettings):
         default_factory=list, description="Admin Telegram user IDs"
     )
 
+    # Optional HTTP webhook mode (for unified bot forwarding from HomeDashboard).
+    # When 0 (default), TG_arr runs normal getUpdates polling.
+    webhook_listen_port: int = Field(
+        default=0, ge=0, le=65535, description="HTTP webhook listen port (0 = polling mode)"
+    )
+    webhook_secret: str = Field(
+        default="", description="Expected X-Telegram-Bot-Api-Secret-Token header for webhook mode"
+    )
+
+    # Optional supergroup topic routing for background notifications.
+    notify_chat_id: int = Field(
+        default=0, description="Override chat_id for background notifications (0 = user DM)"
+    )
+    notify_thread_id: int = Field(
+        default=0, ge=0, description="Forum topic thread_id for media notifications"
+    )
+    alerts_thread_id: int = Field(
+        default=0, ge=0, description="Forum topic thread_id for health alerts"
+    )
+
+    # Optional Media Mini App + Seerr integration
+    seerr_url: Optional[str] = Field(default=None, description="Seerr base URL (e.g. http://127.0.0.1:5055)")
+    seerr_api_key: Optional[str] = Field(default=None, description="Seerr API key")
+    webapp_token: str = Field(default="", description="Optional Bearer fallback token for Media Mini App")
+
+    @property
+    def seerr_enabled(self) -> bool:
+        return bool(self.seerr_url and self.seerr_api_key)
+
     # Prowlarr — release search across every configured indexer.
     prowlarr_url: str = Field(..., min_length=1, description="Prowlarr base URL")
     prowlarr_api_key: str = Field(..., min_length=1, description="Prowlarr API key")
@@ -227,7 +256,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "qbittorrent_url", "emby_url", "lidarr_url", "slskd_url", "navidrome_url",
-        "torrserver_url", "emby_sync_hook_url", "emby_public_url", mode="after",
+        "torrserver_url", "emby_sync_hook_url", "emby_public_url", "seerr_url", mode="after",
     )
     @classmethod
     def strip_trailing_slash_optional(cls, v: Optional[str]) -> Optional[str]:

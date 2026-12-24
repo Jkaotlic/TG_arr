@@ -34,6 +34,15 @@ services:
       # Users
       ALLOWED_TG_IDS: ${ALLOWED_TG_IDS:-}
       ADMIN_TG_IDS: ${ADMIN_TG_IDS:-}
+      # Optional HTTP webhook mode (0 = polling)
+      WEBHOOK_LISTEN_PORT: ${WEBHOOK_LISTEN_PORT:-0}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+      NOTIFY_CHAT_ID: ${NOTIFY_CHAT_ID:-0}
+      NOTIFY_THREAD_ID: ${NOTIFY_THREAD_ID:-0}
+      ALERTS_THREAD_ID: ${ALERTS_THREAD_ID:-0}
+      SEERR_URL: ${SEERR_URL:-}
+      SEERR_API_KEY: ${SEERR_API_KEY:-}
+      WEBAPP_TOKEN: ${WEBAPP_TOKEN:-}
       # qBittorrent (optional)
       QBITTORRENT_URL: ${QBITTORRENT_URL:-}
       QBITTORRENT_USERNAME: ${QBITTORRENT_USERNAME:-admin}
@@ -105,6 +114,8 @@ services:
       RESULTS_PER_PAGE: ${RESULTS_PER_PAGE:-5}
       # Database path (relative to /app inside the container)
       DATABASE_PATH: ${DATABASE_PATH:-data/bot.db}
+    ports:
+      - "192.168.31.87:8088:8088"
     volumes:
       - bot-data:/app/data
     # DEPLOY-05: the container only ever needs to write to /app/data (the
