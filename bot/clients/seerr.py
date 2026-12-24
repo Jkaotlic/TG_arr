@@ -174,18 +174,28 @@ class SeerrClient:
         image_path = filename if filename.startswith("/") else f"/{filename}"
         if not self.validate_tmdb_image(size, image_path):
             raise SeerrError("invalid image size or path")
-        url = f"https://image.tmdb.org/t/p/{size}{image_path}"
+        candidates = [
+            f"{self.base_url}/imageproxy/tmdb/t/p/{size}{image_path}",
+            f"https://image.tmdb.org/t/p/{size}{image_path}",
+        ]
         session = await self._get_session()
-        try:
-            async with session.get(url, proxy=self.tmdb_proxy_url) as resp:
-                if resp.status != 200:
-                    raise SeerrError(f"TMDb image HTTP {resp.status}")
-                ctype = resp.headers.get("Content-Type", "image/jpeg").split(";", 1)[0].strip()
-                data = await resp.read()
-                if len(data) > 4 * 1024 * 1024:
-                    raise SeerrError("TMDb image exceeds limit")
-                return ctype, data
-        except SeerrError:
-            raise
-        except Exception as exc:
-            raise SeerrError(f"TMDb image fetch failed: {exc}") from exc
+        req_timeout = aiohttp.ClientTimeout(total=8)
+        last_err: Optional[Exception] = None
+        for url in candidates:
+            try:
+                async with session.get(url, timeout=req_timeout) as resp:
+                    if resp.status != 200:
+                        last_err = SeerrError(f"TMDb image HTTP {resp.status}")
+                        continue
+                    ctype = resp.headers.get("Content-Type", "image/jpeg").split(";", 1)[0].strip().lower()
+                    if ctype == "image/jpg":
+                        ctype = "image/jpeg"
+                    data = await resp.read()
+                    if len(data) > 4 * 1024 * 1024:
+                        raise SeerrError("TMDb image exceeds limit")
+                    return ctype or "image/jpeg", data
+            except SeerrError:
+                raise
+            except Exception as exc:
+                last_err = exc
+        raise SeerrError(f"TMDb image fetch failed: {last_err}")
