@@ -87,6 +87,48 @@ body {
   scroll-snap-align: start;
 }
 
+.mp-drag-scroll {
+  user-select: none;
+}
+
+@media (pointer: fine) {
+  .mp-drag-scroll {
+    cursor: grab;
+  }
+
+  .mp-drag-scroll.is-dragging {
+    cursor: grabbing;
+    scroll-snap-type: none;
+  }
+
+  .mp-poster-shelf,
+  .mp-h-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+  }
+
+  .mp-poster-shelf::-webkit-scrollbar,
+  .mp-h-scroll::-webkit-scrollbar {
+    height: 6px;
+  }
+
+  .mp-poster-shelf::-webkit-scrollbar-track,
+  .mp-h-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .mp-poster-shelf::-webkit-scrollbar-thumb,
+  .mp-h-scroll::-webkit-scrollbar-thumb {
+    background-color: rgba(148, 163, 184, 0.35);
+    border-radius: 9999px;
+  }
+
+  .mp-poster-shelf::-webkit-scrollbar-thumb:hover,
+  .mp-h-scroll::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(148, 163, 184, 0.58);
+  }
+}
+
 .mp-poster-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));

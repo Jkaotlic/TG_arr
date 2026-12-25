@@ -1,8 +1,53 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { fetchDiscover } from '../api/client';
 import { PosterCard } from '../components/PosterCard';
 import { PlayIcon } from '../components/Icons';
 import type { MediaItem, TrendingArtist } from '../types/media';
+
+type MediaKind = 'trending' | 'movies' | 'tv';
+type SectionFilter = 'all' | MediaKind | 'music';
+
+interface PagedMedia {
+  items: MediaItem[];
+  page: number;
+  totalPages: number;
+  loadingMore: boolean;
+}
+
+const EMPTY_PAGED: PagedMedia = {
+  items: [],
+  page: 1,
+  totalPages: 1,
+  loadingMore: false,
+};
+
+const SECTION_LABELS: Record<SectionFilter, string> = {
+  all: 'Всё',
+  trending: 'В тренде',
+  movies: 'Фильмы',
+  tv: 'Сериалы',
+  music: 'Музыка',
+};
+
+const SHELF_TITLES: Record<MediaKind, string> = {
+  trending: 'Сейчас в тренде',
+  movies: 'Топ фильмы',
+  tv: 'Топ сериалы',
+};
+
+function mergeUniqueMedia(prev: MediaItem[], next: MediaItem[]): MediaItem[] {
+  const seen = new Set(prev.map((x) => `${x.media_type}-${x.tmdb_id}`));
+  const merged = [...prev];
+  for (const item of next) {
+    const key = `${item.media_type}-${item.tmdb_id}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
 
 interface DiscoverTabProps {
   refreshKey: number;
@@ -11,28 +56,50 @@ interface DiscoverTabProps {
 }
 
 export function DiscoverTab({ refreshKey, onSelectTitle, onSearchArtist }: DiscoverTabProps) {
-  const [trending, setTrending] = useState<MediaItem[]>([]);
-  const [movies, setMovies] = useState<MediaItem[]>([]);
-  const [tv, setTv] = useState<MediaItem[]>([]);
+  const [section, setSection] = useState<SectionFilter>('all');
+  const [media, setMedia] = useState<Record<MediaKind, PagedMedia>>({
+    trending: EMPTY_PAGED,
+    movies: EMPTY_PAGED,
+    tv: EMPTY_PAGED,
+  });
   const [music, setMusic] = useState<TrendingArtist[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const mediaRef = useRef(media);
+  mediaRef.current = media;
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError('');
     Promise.all([
-      fetchDiscover('trending'),
-      fetchDiscover('movies'),
-      fetchDiscover('tv'),
-      fetchDiscover('music').catch(() => ({ items: [] as TrendingArtist[] })),
+      fetchDiscover('trending', 1),
+      fetchDiscover('movies', 1),
+      fetchDiscover('tv', 1),
+      fetchDiscover('music', 1).catch(() => ({ items: [] as TrendingArtist[], page: 1, total_pages: 1 })),
     ])
       .then(([tr, mv, ser, mu]) => {
         if (!active) return;
-        setTrending(tr.items as MediaItem[]);
-        setMovies(mv.items as MediaItem[]);
-        setTv(ser.items as MediaItem[]);
+        setMedia({
+          trending: {
+            items: (tr.items as MediaItem[]) || [],
+            page: tr.page ?? 1,
+            totalPages: tr.total_pages ?? 1,
+            loadingMore: false,
+          },
+          movies: {
+            items: (mv.items as MediaItem[]) || [],
+            page: mv.page ?? 1,
+            totalPages: mv.total_pages ?? 1,
+            loadingMore: false,
+          },
+          tv: {
+            items: (ser.items as MediaItem[]) || [],
+            page: ser.page ?? 1,
+            totalPages: ser.total_pages ?? 1,
+            loadingMore: false,
+          },
+        });
         setMusic((mu.items as TrendingArtist[]) || []);
       })
       .catch((e: Error) => {
@@ -46,13 +113,133 @@ export function DiscoverTab({ refreshKey, onSelectTitle, onSearchArtist }: Disco
     };
   }, [refreshKey]);
 
-  const hero = trending.find((x) => x.backdrop_url || x.poster_url) ?? trending[0];
+  const loadMore = useCallback(async (kind: MediaKind) => {
+    const cur = mediaRef.current[kind];
+    if (cur.loadingMore || cur.page >= cur.totalPages) return;
+    const nextPage = cur.page + 1;
+    mediaRef.current = {
+      ...mediaRef.current,
+      [kind]: { ...cur, loadingMore: true },
+    };
+    setMedia(mediaRef.current);
+
+    try {
+      const res = await fetchDiscover(kind, nextPage);
+      const nextItems = (res.items as MediaItem[]) || [];
+      setMedia((prev) => {
+        const latest = prev[kind];
+        const nextState = {
+          ...prev,
+          [kind]: {
+            items: mergeUniqueMedia(latest.items, nextItems),
+            page: res.page ?? nextPage,
+            totalPages: res.total_pages ?? latest.totalPages,
+            loadingMore: false,
+          },
+        };
+        mediaRef.current = nextState;
+        return nextState;
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Ошибка загрузки следующей страницы');
+      setMedia((prev) => {
+        const nextState = {
+          ...prev,
+          [kind]: { ...prev[kind], loadingMore: false },
+        };
+        mediaRef.current = nextState;
+        return nextState;
+      });
+    }
+  }, []);
+
+  const trendingItems = media.trending.items;
+  const hero = trendingItems.find((x) => x.backdrop_url || x.poster_url) ?? trendingItems[0];
+
+  const filterBar = (
+    <div className="flex items-center gap-2 overflow-x-auto mp-h-scroll pb-1" role="tablist" aria-label="Раздел подборок">
+      {(['all', 'trending', 'movies', 'tv', 'music'] as SectionFilter[]).map((key) => {
+        const active = section === key;
+        return (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => setSection(key)}
+            className="shrink-0 px-3.5 py-1.5 rounded-full text-xs font-medium cursor-pointer border transition-colors"
+            style={{
+              backgroundColor: active ? 'var(--mp-sky-soft)' : 'var(--mp-surface)',
+              borderColor: active ? 'var(--mp-sky)' : 'var(--mp-border)',
+              color: active ? 'var(--mp-sky)' : 'var(--mp-muted)',
+            }}
+          >
+            {SECTION_LABELS[key]}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const renderGridSection = (kind: MediaKind) => {
+    const data = media[kind];
+    return (
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSection('all')}
+              className="px-2.5 py-1 rounded-lg text-xs cursor-pointer border"
+              style={{
+                backgroundColor: 'var(--mp-surface)',
+                borderColor: 'var(--mp-border)',
+                color: 'var(--mp-text)',
+              }}
+            >
+              ← Все подборки
+            </button>
+            <h2 className="text-base sm:text-lg font-semibold">{SHELF_TITLES[kind]}</h2>
+          </div>
+          <span className="text-xs tabular-nums" style={{ color: 'var(--mp-muted)' }}>
+            Показано {data.items.length} · стр. {data.page} из {data.totalPages}
+          </span>
+        </div>
+
+        <div className="mp-poster-grid">
+          {data.items.map((item) => (
+            <PosterCard key={`${item.media_type}-${item.tmdb_id}`} item={item} onSelect={onSelectTitle} />
+          ))}
+        </div>
+
+        {data.page < data.totalPages ? (
+          <div className="flex justify-center pt-2">
+            <button
+              type="button"
+              onClick={() => void loadMore(kind)}
+              disabled={data.loadingMore}
+              className="px-5 py-2.5 rounded-xl text-sm font-medium cursor-pointer border disabled:opacity-60"
+              style={{
+                backgroundColor: 'var(--mp-surface)',
+                borderColor: 'var(--mp-border)',
+                color: 'var(--mp-text)',
+              }}
+            >
+              {data.loadingMore ? 'Загрузка…' : 'Показать ещё'}
+            </button>
+          </div>
+        ) : null}
+      </section>
+    );
+  };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <p className="sr-only" role="status">
         {loading ? 'Загрузка подборок' : ''}
       </p>
+
+      {filterBar}
 
       {error ? (
         <div className="mp-card rounded-2xl p-4 text-sm" style={{ color: 'var(--mp-err)', borderColor: 'rgba(248,113,113,0.35)' }}>
@@ -69,6 +256,48 @@ export function DiscoverTab({ refreshKey, onSelectTitle, onSearchArtist }: Disco
             ))}
           </div>
         </div>
+      ) : section === 'trending' || section === 'movies' || section === 'tv' ? (
+        renderGridSection(section)
+      ) : section === 'music' ? (
+        <section className="space-y-4">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSection('all')}
+              className="px-2.5 py-1 rounded-lg text-xs cursor-pointer border"
+              style={{
+                backgroundColor: 'var(--mp-surface)',
+                borderColor: 'var(--mp-border)',
+                color: 'var(--mp-text)',
+              }}
+            >
+              ← Все подборки
+            </button>
+            <h2 className="text-base sm:text-lg font-semibold">Популярные исполнители</h2>
+          </div>
+          <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 gap-4">
+            {music.map((art) => (
+              <button
+                key={art.deezer_id ?? art.name}
+                type="button"
+                onClick={() => onSearchArtist(art.name)}
+                className="text-center space-y-1.5 cursor-pointer bg-transparent border-0 p-0"
+              >
+                <div
+                  className="w-20 h-20 mx-auto rounded-full overflow-hidden border"
+                  style={{ borderColor: 'var(--mp-border)', backgroundColor: 'var(--mp-surface-2)' }}
+                >
+                  {art.picture_url ? (
+                    <img src={art.picture_url} alt={art.name} loading="lazy" className="w-full h-full object-cover" />
+                  ) : null}
+                </div>
+                <div className="text-xs font-medium truncate" style={{ color: 'var(--mp-text)' }}>
+                  {art.name}
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
       ) : (
         <>
           {hero ? (
@@ -123,42 +352,87 @@ export function DiscoverTab({ refreshKey, onSelectTitle, onSearchArtist }: Disco
             </section>
           ) : null}
 
-          {trending.length > 1 ? (
-            <Shelf title="Сейчас в тренде" items={trending.slice(1, 15)} onSelect={onSelectTitle} eager />
+          {trendingItems.length > 1 ? (
+            <ScrollableShelf
+              title={SHELF_TITLES.trending}
+              shelfClass="mp-poster-shelf"
+              onShowAll={() => setSection('trending')}
+            >
+              {trendingItems.slice(1).map((item) => (
+                <PosterCard key={`${item.media_type}-${item.tmdb_id}`} item={item} onSelect={onSelectTitle} eager />
+              ))}
+              {media.trending.page < media.trending.totalPages ? (
+                <LoadMoreShelfCard
+                  loading={media.trending.loadingMore}
+                  onClick={() => void loadMore('trending')}
+                />
+              ) : null}
+            </ScrollableShelf>
           ) : null}
-          {movies.length > 0 ? (
-            <Shelf title="Топ фильмы" items={movies.slice(0, 15)} onSelect={onSelectTitle} />
+
+          {media.movies.items.length > 0 ? (
+            <ScrollableShelf
+              title={SHELF_TITLES.movies}
+              shelfClass="mp-poster-shelf"
+              onShowAll={() => setSection('movies')}
+            >
+              {media.movies.items.map((item) => (
+                <PosterCard key={`${item.media_type}-${item.tmdb_id}`} item={item} onSelect={onSelectTitle} />
+              ))}
+              {media.movies.page < media.movies.totalPages ? (
+                <LoadMoreShelfCard
+                  loading={media.movies.loadingMore}
+                  onClick={() => void loadMore('movies')}
+                />
+              ) : null}
+            </ScrollableShelf>
           ) : null}
-          {tv.length > 0 ? (
-            <Shelf title="Топ сериалы" items={tv.slice(0, 15)} onSelect={onSelectTitle} />
+
+          {media.tv.items.length > 0 ? (
+            <ScrollableShelf
+              title={SHELF_TITLES.tv}
+              shelfClass="mp-poster-shelf"
+              onShowAll={() => setSection('tv')}
+            >
+              {media.tv.items.map((item) => (
+                <PosterCard key={`${item.media_type}-${item.tmdb_id}`} item={item} onSelect={onSelectTitle} />
+              ))}
+              {media.tv.page < media.tv.totalPages ? (
+                <LoadMoreShelfCard
+                  loading={media.tv.loadingMore}
+                  onClick={() => void loadMore('tv')}
+                />
+              ) : null}
+            </ScrollableShelf>
           ) : null}
 
           {music.length > 0 ? (
-            <section className="space-y-3">
-              <h2 className="text-base font-semibold">Популярные исполнители</h2>
-              <div className="flex gap-3 overflow-x-auto pb-1">
-                {music.slice(0, 14).map((art) => (
-                  <button
-                    key={art.deezer_id ?? art.name}
-                    type="button"
-                    onClick={() => onSearchArtist(art.name)}
-                    className="shrink-0 w-24 text-center space-y-1.5 cursor-pointer bg-transparent border-0 p-0"
+            <ScrollableShelf
+              title="Популярные исполнители"
+              shelfClass="flex gap-3 overflow-x-auto mp-h-scroll pb-1"
+              onShowAll={() => setSection('music')}
+            >
+              {music.map((art) => (
+                <button
+                  key={art.deezer_id ?? art.name}
+                  type="button"
+                  onClick={() => onSearchArtist(art.name)}
+                  className="shrink-0 w-24 text-center space-y-1.5 cursor-pointer bg-transparent border-0 p-0"
+                >
+                  <div
+                    className="w-20 h-20 mx-auto rounded-full overflow-hidden border"
+                    style={{ borderColor: 'var(--mp-border)', backgroundColor: 'var(--mp-surface-2)' }}
                   >
-                    <div
-                      className="w-20 h-20 mx-auto rounded-full overflow-hidden border"
-                      style={{ borderColor: 'var(--mp-border)', backgroundColor: 'var(--mp-surface-2)' }}
-                    >
-                      {art.picture_url ? (
-                        <img src={art.picture_url} alt={art.name} loading="lazy" className="w-full h-full object-cover" />
-                      ) : null}
-                    </div>
-                    <div className="text-[11.5px] font-medium truncate" style={{ color: 'var(--mp-text)' }}>
-                      {art.name}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </section>
+                    {art.picture_url ? (
+                      <img src={art.picture_url} alt={art.name} loading="lazy" className="w-full h-full object-cover" />
+                    ) : null}
+                  </div>
+                  <div className="text-[11.5px] font-medium truncate" style={{ color: 'var(--mp-text)' }}>
+                    {art.name}
+                  </div>
+                </button>
+              ))}
+            </ScrollableShelf>
           ) : null}
         </>
       )}
@@ -166,24 +440,170 @@ export function DiscoverTab({ refreshKey, onSelectTitle, onSearchArtist }: Disco
   );
 }
 
-function Shelf({
+function LoadMoreShelfCard({ loading, onClick }: { loading: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={loading}
+      className="mp-card w-full aspect-[2/3] rounded-2xl flex flex-col items-center justify-center gap-1.5 text-sm font-medium cursor-pointer disabled:opacity-60"
+      style={{ color: 'var(--mp-sky)' }}
+    >
+      <span className="text-xl leading-none" aria-hidden="true">→</span>
+      <span>{loading ? 'Загрузка…' : 'Ещё'}</span>
+    </button>
+  );
+}
+
+function ScrollableShelf({
   title,
-  items,
-  onSelect,
-  eager = false,
+  shelfClass,
+  onShowAll,
+  children,
 }: {
   title: string;
-  items: MediaItem[];
-  onSelect: (item: MediaItem) => void;
-  eager?: boolean;
+  shelfClass: string;
+  onShowAll: () => void;
+  children: ReactNode;
 }) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{ active: boolean; startX: number; startLeft: number; moved: boolean }>({
+    active: false,
+    startX: 0,
+    startLeft: 0,
+    moved: false,
+  });
+  const [dragging, setDragging] = useState(false);
+  const [canLeft, setCanLeft] = useState(false);
+  const [canRight, setCanRight] = useState(true);
+
+  const updateArrows = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    setCanLeft(el.scrollLeft > 4);
+    setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    updateArrows();
+    el.addEventListener('scroll', updateArrows, { passive: true });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(updateArrows);
+      ro.observe(el);
+    }
+    return () => {
+      el.removeEventListener('scroll', updateArrows);
+      ro?.disconnect();
+    };
+  }, [updateArrows, children]);
+
+  const scrollByStep = (dir: -1 | 1) => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const step = Math.max(280, Math.round(el.clientWidth * 0.8));
+    el.scrollBy({ left: dir * step, behavior: 'smooth' });
+  };
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    const el = scrollerRef.current;
+    if (!el) return;
+    dragRef.current = { active: true, startX: e.clientX, startLeft: el.scrollLeft, moved: false };
+    setDragging(true);
+  };
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current.active) return;
+    const el = scrollerRef.current;
+    if (!el) return;
+    const dx = e.clientX - dragRef.current.startX;
+    if (Math.abs(dx) > 6) {
+      dragRef.current.moved = true;
+    }
+    if (dragRef.current.moved) {
+      el.scrollLeft = dragRef.current.startLeft - dx;
+    }
+  };
+
+  const endDrag = () => {
+    if (!dragRef.current.active) return;
+    dragRef.current.active = false;
+    setDragging(false);
+    if (dragRef.current.moved) {
+      window.setTimeout(() => {
+        dragRef.current.moved = false;
+      }, 0);
+    }
+  };
+
+  const handleClickCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (dragRef.current.moved) {
+      e.preventDefault();
+      e.stopPropagation();
+      dragRef.current.moved = false;
+    }
+  };
+
   return (
     <section className="space-y-3">
-      <h2 className="text-base font-semibold">{title}</h2>
-      <div className="mp-poster-shelf">
-        {items.map((item) => (
-          <PosterCard key={`${item.media_type}-${item.tmdb_id}`} item={item} onSelect={onSelect} eager={eager} />
-        ))}
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-base font-semibold">{title}</h2>
+        <div className="flex items-center gap-1.5">
+          <div className="hidden sm:flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => scrollByStep(-1)}
+              disabled={!canLeft}
+              aria-label={`Листать «${title}» влево`}
+              className="w-7 h-7 rounded-lg border flex items-center justify-center text-base leading-none cursor-pointer disabled:opacity-35 disabled:cursor-default"
+              style={{
+                backgroundColor: 'var(--mp-surface)',
+                borderColor: 'var(--mp-border)',
+                color: 'var(--mp-text)',
+              }}
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollByStep(1)}
+              disabled={!canRight}
+              aria-label={`Листать «${title}» вправо`}
+              className="w-7 h-7 rounded-lg border flex items-center justify-center text-base leading-none cursor-pointer disabled:opacity-35 disabled:cursor-default"
+              style={{
+                backgroundColor: 'var(--mp-surface)',
+                borderColor: 'var(--mp-border)',
+                color: 'var(--mp-text)',
+              }}
+            >
+              ›
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={onShowAll}
+            className="px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer border-0 bg-transparent"
+            style={{ color: 'var(--mp-sky)' }}
+          >
+            Все ›
+          </button>
+        </div>
+      </div>
+
+      <div
+        ref={scrollerRef}
+        className={`${shelfClass} mp-drag-scroll${dragging ? ' is-dragging' : ''}`}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onPointerLeave={endDrag}
+        onClickCapture={handleClickCapture}
+      >
+        {children}
       </div>
     </section>
   );

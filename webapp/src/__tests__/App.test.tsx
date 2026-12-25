@@ -235,4 +235,74 @@ describe('TG_arr Media Mini App', () => {
     expect(await screen.findByText('Активных торрентов в qBittorrent нет.')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Загрузки' })).toHaveAttribute('aria-selected', 'true');
   });
+
+  it('supports desktop shelf arrows, full grid view, and load-more pagination in Discover', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url.endsWith('/me')) return jsonRes({ ok: true, user: { id: 1, first_name: 'Anex' }, capabilities: { seerr: true } });
+      if (url.includes('/discover?kind=trending&page=1')) return jsonRes({ ok: true, page: 1, total_pages: 1, items: [] });
+      if (url.includes('/discover?kind=tv&page=1')) return jsonRes({ ok: true, page: 1, total_pages: 1, items: [] });
+      if (url.includes('/discover?kind=music&page=1')) return jsonRes({ ok: true, page: 1, total_pages: 1, items: [] });
+      if (url.includes('/discover?kind=movies&page=1')) {
+        return jsonRes({
+          ok: true,
+          page: 1,
+          total_pages: 2,
+          items: [
+            {
+              tmdb_id: 101,
+              media_type: 'movie',
+              title: 'Фильм страница 1',
+              year: 2025,
+              poster_url: '/mediaapp/api/img/w342/m1.jpg',
+              status: 'none',
+            },
+          ],
+        });
+      }
+      if (url.includes('/discover?kind=movies&page=2')) {
+        return jsonRes({
+          ok: true,
+          page: 2,
+          total_pages: 2,
+          items: [
+            {
+              tmdb_id: 101,
+              media_type: 'movie',
+              title: 'Фильм страница 1',
+              year: 2025,
+              poster_url: '/mediaapp/api/img/w342/m1.jpg',
+              status: 'none',
+            },
+            {
+              tmdb_id: 102,
+              media_type: 'movie',
+              title: 'Фильм страница 2',
+              year: 2026,
+              poster_url: '/mediaapp/api/img/w342/m2.jpg',
+              status: 'none',
+            },
+          ],
+        });
+      }
+      return jsonRes({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    expect(await screen.findByText('Фильм страница 1')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Листать «Топ фильмы» влево' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Листать «Топ фильмы» вправо' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Фильмы' }));
+    expect(await screen.findByText('Показано 1 · стр. 1 из 2')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Показать ещё' }));
+    expect(await screen.findByText('Фильм страница 2')).toBeInTheDocument();
+    expect(screen.getByText('Показано 2 · стр. 2 из 2')).toBeInTheDocument();
+    expect(screen.getAllByText('Фильм страница 1')).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/mediaapp/api/discover?kind=movies&page=2',
+      expect.any(Object),
+    );
+  });
 });
