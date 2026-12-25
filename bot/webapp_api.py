@@ -126,9 +126,8 @@ def _serialize_release(
     content_type: ContentType,
     arr_id: Optional[int],
 ) -> dict[str, Any]:
-    enrich_from_title(rel)
+    q = enrich_from_title(rel.quality, rel.title)
     tok = _cache_release(rel, content_type, arr_id)
-    q = rel.quality
     audio_tags = [x for x in (q.voice, q.audio) if x]
     sub_tags = [q.subtitle] if q.subtitle else []
     langs = [str(l) for l in (rel.languages or []) if l]
@@ -179,6 +178,32 @@ async def _build_add_service() -> AddService:
 
 def register_webapp_routes(app: web.Application, db, settings, logger) -> None:
     """Attach /mediaapp/ SPA and /mediaapp/api/* endpoints to an aiohttp app."""
+
+    @web.middleware
+    async def webapp_log_middleware(request: web.Request, handler):
+        if not request.path.startswith("/mediaapp") or request.path.startswith("/mediaapp/api/img/"):
+            return await handler(request)
+        t0 = time.monotonic()
+        status = 500
+        try:
+            resp = await handler(request)
+            status = resp.status
+            return resp
+        except web.HTTPException as exc:
+            status = exc.status
+            raise
+        finally:
+            logger.info(
+                "webapp_request",
+                method=request.method,
+                path=request.path,
+                status=status,
+                ms=int((time.monotonic() - t0) * 1000),
+                has_init=bool(request.headers.get("X-Telegram-Init-Data")),
+                has_auth=bool(request.headers.get("Authorization")),
+            )
+
+    app.middlewares.append(webapp_log_middleware)
 
     async def require_auth(request: web.Request) -> tuple[Optional[dict[str, Any]], Optional[web.Response]]:
         user = await authenticate_request(request, settings, db)
